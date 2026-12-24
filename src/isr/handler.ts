@@ -19,28 +19,77 @@ function isImageEndpointKey(key: string, route: string): boolean {
 const IMAGE_CACHE_CONTROL =
   "public, max-age=31536000, s-maxage=31536000, stale-while-revalidate=86400";
 
+/** ISR cannot satisfy directives that require a private cache or validation. */
+function restricted(cc: ReturnType<typeof parseCacheControl>): boolean {
+  return !!(cc.private || cc["no-store"] || cc["no-cache"]);
+}
+
 /** Parse `Cache-Control` from response headers and build an ISR cache entry if `s-maxage` is set. */
 function buildCacheEntry(
   headers: [string, string][],
-  status: number,
-  body: Uint8Array
-): ISRCacheEntry | undefined {
+  response: Response,
+  limit: number
+): Omit<ISRCacheEntry, "body" | "cachedAt"> | undefined {
   const ccHeader =
     headers.find(([name]) => name === "cache-control")?.[1] ?? "";
   const cc = parseCacheControl(ccHeader);
+  // Path keys cannot distinguish variants, and cookies belong to one response.
+  if (
+    restricted(cc) ||
+    headers.some(([name]) => name === "vary" || name === "set-cookie")
+  ) {
+    return undefined;
+  }
   const sMaxAge = cc["s-maxage"];
   if (!sMaxAge || sMaxAge <= 0) return undefined;
 
+  const type = response.headers.get("content-type")?.split(";", 1)[0].trim();
+  if (
+    type?.toLowerCase() === "text/event-stream" ||
+    Number(response.headers.get("content-length")) > limit
+  ) {
+    return undefined;
+  }
+  const { status } = response;
   const swr = cc["stale-while-revalidate"] ?? 0;
 
   return {
-    body,
     headers,
     status,
-    cachedAt: Date.now(),
     sMaxAge,
     swr,
   };
+}
+
+/** Stop reading the cache branch of a stream as soon as it exceeds the budget. */
+async function readBody(response: Response, limit: number) {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        // Waiting for tee cancellation can block until the client finishes.
+        void reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 1) return chunks[0];
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 /** Possible ISR cache states attached to responses via the `x-astro-cache` header. */
@@ -71,30 +120,36 @@ function renderToEntry(
   handler: (request: Request) => Promise<Response>,
   cache: PersistentLRUCache,
   cacheKey: string,
+  isCurrent: () => boolean,
   cacheStatus: CacheStatus,
   imageEndpointRoute: string
 ): RenderResult {
   const done = handler(request).then((response) => {
-    const clone = response.clone();
     // Capture clean headers and status before mutating the response with x-astro-cache.
-    const headers: [string, string][] = Array.from(clone.headers.entries());
+    const headers: [string, string][] = Array.from(response.headers.entries());
 
     // When this is the image endpoint, override the cache-control header to ensure that
     // it is cacheable by ISR.
     if (isImageEndpointKey(cacheKey, imageEndpointRoute)) {
       for (let i = 0; i < headers.length; i++) {
         if (headers[i][0] === "cache-control") {
+          if (restricted(parseCacheControl(headers[i][1]))) break;
           headers[i] = [headers[i][0], IMAGE_CACHE_CONTROL];
           break;
         }
       }
     }
-    const { status } = clone;
 
-    const entryPromise = clone.arrayBuffer().then(async (buf) => {
-      const body = new Uint8Array(buf);
-      const entry = buildCacheEntry(headers, status, body);
+    const metadata = buildCacheEntry(headers, response, cache.maxByteSize);
+    if (!metadata) {
+      response.headers.set(CACHE_HEADER, cacheStatus);
+      return { response, entryPromise: Promise.resolve(undefined) };
+    }
+    const buffering = readBody(response, cache.maxByteSize);
+    const entryPromise = buffering.then(async (body) => {
+      const entry = body && { ...metadata, body, cachedAt: Date.now() };
       if (entry) {
+        if (!isCurrent()) return undefined;
         log(
           `ISR cached ${cacheKey} (s-maxage=${entry.sMaxAge}, swr=${entry.swr})`
         );
@@ -117,7 +172,7 @@ function renderToEntry(
 
 /** Options for creating an ISR handler. */
 interface ISRHandlerOptions {
-  origin: (request: Request) => Promise<Response>;
+  origin: (request: Request, clientAddress?: string) => Promise<Response>;
   maxByteSize: number;
   cacheDir: string;
   buildId: string;
@@ -128,7 +183,7 @@ interface ISRHandlerOptions {
 /** Create an ISR handler with LRU caching, stale-while-revalidate, and request coalescing. */
 export function createISRHandler(options: ISRHandlerOptions): ISRHandler {
   const {
-    origin,
+    origin: render,
     maxByteSize,
     cacheDir,
     buildId,
@@ -141,10 +196,22 @@ export function createISRHandler(options: ISRHandlerOptions): ISRHandler {
     buildId,
     preFillMemoryCache,
   });
-  const revalidating = new Set<string>();
+
+  function expire(key: string) {
+    // Detach foreground work so the next request can render immediately.
+    // Keep the background lock until its owner settles, but discard its write.
+    inflight.delete(key);
+    const refresh = revalidating.get(key);
+    if (refresh) refresh.expired = true;
+    return cache.delete(key);
+  }
+
+  const revalidating = new Map<string, { expired: boolean }>();
   const inflight = new Map<string, Promise<ISRCacheEntry | undefined>>();
 
-  const handler = (async (request, cacheKey) => {
+  const handler = (async (request, cacheKey, clientAddress) => {
+    // The address belongs to this caller, even if a refresh clones the request.
+    const origin = (req: Request) => render(req, clientAddress);
     const entry = await cache.get(cacheKey);
     if (entry) {
       const elapsed = Date.now() - entry.cachedAt;
@@ -161,18 +228,24 @@ export function createISRHandler(options: ISRHandlerOptions): ISRHandler {
       if (elapsed < (entry.sMaxAge + entry.swr) * 1000) {
         log(`ISR cache STALE for ${cacheKey}, serving stale`);
         if (!revalidating.has(cacheKey)) {
-          revalidating.add(cacheKey);
+          const refresh = { expired: false };
+          revalidating.set(cacheKey, refresh);
           log(`ISR revalidating ${cacheKey}`);
           const result = renderToEntry(
             new Request(request.url, request),
             origin,
             cache,
             cacheKey,
+            () => !refresh.expired,
             "STALE",
             imageEndpointRoute
           );
-          result.entry
-            .catch(() => {})
+          // No foreground caller awaits the streaming branch during refresh.
+          // An origin failure rejects both promises.
+          Promise.all([result.streaming, result.entry])
+            .catch((error: unknown) =>
+              log("ISR revalidation failed for %s: %O", cacheKey, error)
+            )
             .finally(() => revalidating.delete(cacheKey));
         }
         return responseFromEntry(entry, "STALE");
@@ -181,7 +254,7 @@ export function createISRHandler(options: ISRHandlerOptions): ISRHandler {
       // Beyond the SWR window — discard the stale entry and fall through
       // to a full re-render below.
       log(`ISR expired entry evicted for ${cacheKey}`);
-      await cache.delete(cacheKey);
+      await expire(cacheKey);
     }
 
     // Cache miss — render via SSR, deduplicating concurrent requests for
@@ -194,13 +267,21 @@ export function createISRHandler(options: ISRHandlerOptions): ISRHandler {
         origin,
         cache,
         cacheKey,
+        () => inflight.get(cacheKey) === result.entry,
         "MISS",
         imageEndpointRoute
       );
       inflight.set(cacheKey, result.entry);
       // The first caller sees a failed render through `streaming`. Swallow it
       // here, otherwise the unhandled rejection takes the whole process down.
-      result.entry.catch(() => {}).finally(() => inflight.delete(cacheKey));
+      result.entry
+        .catch(() => {})
+        .finally(() => {
+          // An expiration may have started a newer render for this same key.
+          if (inflight.get(cacheKey) === result.entry) {
+            inflight.delete(cacheKey);
+          }
+        });
 
       // First caller gets the streaming response.
       return result.streaming;
@@ -217,18 +298,26 @@ export function createISRHandler(options: ISRHandlerOptions): ISRHandler {
     return response;
   }) as ISRHandler;
 
-  handler.shutdown = () => cache.save();
+  handler.shutdown = async () => {
+    // The response can finish before its cloned body reaches cache.set().
+    await Promise.allSettled(inflight.values());
+    await cache.save();
+  };
   handler.cache = {
-    expire: (key) => cache.delete(key),
+    expire,
     expireAll: async () => {
       const deletes: Promise<void>[] = [];
-      // Snapshot keys before iterating — cache.delete() mutates the
-      // underlying Set, so iterating the live set would be unsafe.
-      for (const key of [...cache.keys]) {
+      // Cold renders do not have a persisted key yet.
+      const keys = new Set([
+        ...cache.keys,
+        ...inflight.keys(),
+        ...revalidating.keys(),
+      ]);
+      for (const key of keys) {
         if (isImageEndpointKey(key, imageEndpointRoute)) {
           continue;
         }
-        deletes.push(cache.delete(key));
+        deletes.push(expire(key));
       }
       await Promise.all(deletes);
     },

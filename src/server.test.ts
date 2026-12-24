@@ -68,7 +68,15 @@ const mockApp = {
     base: "/",
   },
   match: mock((_request: Request) => undefined),
-  render: mock(async (_request: Request) => new Response("rendered")),
+  render: mock(async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/products") {
+      return new Response(url.search || "all", {
+        headers: { "cache-control": "s-maxage=60" },
+      });
+    }
+    return new Response("rendered");
+  }),
 };
 
 mock.module("virtual:@wyattjoh/astro-bun-adapter/config", () => ({
@@ -77,7 +85,7 @@ mock.module("virtual:@wyattjoh/astro-bun-adapter/config", () => ({
   port: 4321,
   server: { idleTimeout: 0, maxRequestBodySize: 1024 },
   imageEndpointRoute: "/_image",
-  isr: false,
+  isr: { maxByteSize: 1024, preFillMemoryCache: false },
 }));
 
 mock.module("astro/app/entrypoint", () => ({
@@ -120,7 +128,15 @@ const originalServe = Bun.serve.bind(Bun);
 // Import server.ts after mocks are in place.
 // ---------------------------------------------------------------------------
 
+const signals = ["SIGTERM", "SIGINT"] as const;
+const previous = signals.map((signal) => process.listeners(signal));
 const serverModule = await import("./server.ts");
+const listeners = signals.map((signal, i) =>
+  process.listeners(signal).filter((fn) => !previous[i].includes(fn))
+);
+for (const [i, signal] of signals.entries()) {
+  for (const fn of listeners[i]) process.off(signal, fn);
+}
 
 // Restore Bun.serve after import so other tests are unaffected.
 (Bun as { serve: unknown }).serve = originalServe;
@@ -189,6 +205,16 @@ describe("computeServerIslandsPrefix", () => {
     );
   });
 
+  test("uses a custom route prefix with root and nested bases", () => {
+    const prefix = "/api/islands/";
+    expect(serverModule.computeServerIslandsPrefix("/", prefix)).toBe(prefix);
+    for (const base of ["/docs", "/docs/"]) {
+      expect(serverModule.computeServerIslandsPrefix(base, prefix)).toBe(
+        "/docs/api/islands/"
+      );
+    }
+  });
+
   test("matches the URL that Astro actually emits", () => {
     // Astro's runtime: `${base}${slash}_server-islands/${componentId}`
     // where `slash = base.endsWith("/") ? "" : "/"`.
@@ -245,12 +271,36 @@ describe("server module", () => {
     mock.restore();
   });
 
+  test("registers a single shutdown handler even with ISR disabled", () => {
+    expect(listeners[0]).toHaveLength(1);
+    expect(listeners[1]).toHaveLength(1);
+    expect(listeners[0][0]).toBe(listeners[1][0]);
+  });
+
   test("exports handler function", () => {
     expect(typeof serverModule.handler).toBe("function");
   });
 
+  test("forwards the ISR origin's client address to Astro", async () => {
+    const request = new Request("http://localhost/page");
+    await serverModule.handler(request, "192.0.2.1");
+    expect(mockApp.render).toHaveBeenCalledWith(
+      request,
+      expect.objectContaining({ clientAddress: "192.0.2.1" })
+    );
+  });
+
   test("default export equals handler", () => {
     expect(serverModule.default).toBe(serverModule.handler);
+  });
+
+  test("renders without a client address when Bun lacks requestIP", async () => {
+    const { fetch } = capturedServeConfig as unknown as {
+      fetch: (request: Request, server: object) => Promise<Response>;
+    };
+    const response = await fetch(new Request("http://localhost/page"), {});
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("rendered");
   });
 
   test("Bun.serve was called during import", () => {
@@ -270,18 +320,47 @@ describe("server module", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Tests for ISR routing
+// ---------------------------------------------------------------------------
+
+const server = { requestIP: () => null };
+const fetchHandler = (request: Request) =>
+  (
+    capturedServeConfig as unknown as {
+      fetch: (req: Request, srv: typeof server) => Promise<Response>;
+    }
+  ).fetch(request, server);
+
+describe("ISR routing", () => {
+  async function get(path: string) {
+    const response = await fetchHandler(new Request(`http://localhost${path}`));
+    return {
+      status: response.headers.get("x-astro-cache"),
+      body: await response.text(),
+    };
+  }
+
+  test("page queries bypass the cached page and each other", async () => {
+    expect(await get("/products")).toEqual({ status: "MISS", body: "all" });
+    const queries = ["?page=1", "?page=2", "?tag=a&tag=b"];
+    const results = await Promise.all(queries.map((q) => get(`/products${q}`)));
+    expect(results).toEqual(
+      queries.map((body) => ({ status: "BYPASS", body }))
+    );
+    expect(await get("/products")).toEqual({ status: "HIT", body: "all" });
+  });
+
+  test("only the image endpoint gets normalized image query keys", async () => {
+    expect((await get("/_image?href=photo.jpg&w=100")).status).toBe("MISS");
+    expect((await get("/_image-gallery?page=2")).status).toBe("BYPASS");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Tests for malformed request URLs
 // ---------------------------------------------------------------------------
 
 describe("malformed request URLs", () => {
-  const server = { requestIP: () => null };
-  const fetchHandler = (request: Request) =>
-    (
-      capturedServeConfig as unknown as {
-        fetch: (req: Request, srv: typeof server) => Promise<Response>;
-      }
-    ).fetch(request, server);
-
   for (const method of ["GET", "HEAD", "POST"]) {
     for (const path of ["/%E0%A4%A", "/%", "/%ff", "/_server-islands/%ZZ"]) {
       test(`returns 400 for ${method} ${path}`, async () => {

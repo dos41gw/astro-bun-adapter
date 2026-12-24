@@ -48,15 +48,12 @@ export function buildImageCacheKey(
   return qs ? `${pathname}?${qs}` : pathname;
 }
 
-/**
- * Compute the server-islands URL prefix for a given `base`. Astro emits
- * island URLs as `${base}${slash}_server-islands/...` where `slash` is
- * empty when `base` already ends with `/`. `base` is not guaranteed to end
- * with a slash -- it depends on `trailingSlash` config.
- */
-export function computeServerIslandsPrefix(base: string): string {
-  const slash = base.endsWith("/") ? "" : "/";
-  return `${base}${slash}_server-islands/`;
+/** Astro normalizes the route prefix with both leading and trailing slashes. */
+export function computeServerIslandsPrefix(
+  base: string,
+  routePrefix = "/_server-islands/"
+): string {
+  return `${base.endsWith("/") ? base.slice(0, -1) : base}${routePrefix}`;
 }
 
 /**
@@ -79,7 +76,14 @@ const { manifest } = app;
 const clientDir = fileURLToPath(manifest.buildClientDir);
 const serverDir = fileURLToPath(manifest.buildServerDir);
 const adapterDir = join(serverDir, adapterDirRelative);
-const base = manifest.base;
+// Astro versions before 7.5 omit serverIslandRoutePrefix from the manifest.
+const {
+  base,
+  serverIslandRoutePrefix,
+}: {
+  base: string;
+  serverIslandRoutePrefix?: string;
+} = manifest;
 
 const manifestPath = join(adapterDir, "static-manifest.json");
 const staticManifest = new Map<string, ManifestEntry>(
@@ -89,16 +93,22 @@ const staticManifest = new Map<string, ManifestEntry>(
 // Base-prefixed paths used for request routing. `base` may or may not
 // end with `/` depending on `trailingSlash` config, and Astro emits
 // both server-island and image endpoint URLs with `base` prepended.
-const serverIslandsPrefix = computeServerIslandsPrefix(base);
+const serverIslandsPrefix = computeServerIslandsPrefix(
+  base,
+  serverIslandRoutePrefix
+);
 const imageEndpointPath = computeImageEndpointPath(base, imageEndpointRoute);
 
 /** SSR request handler. */
-export const handler = async (request: Request): Promise<Response> => {
-  const routeData = app.match(request);
-  if (!routeData) {
-    return app.render(request, { addCookieHeader: true });
-  }
-  return app.render(request, { addCookieHeader: true, routeData });
+export const handler = async (
+  request: Request,
+  clientAddress?: string
+): Promise<Response> => {
+  return app.render(request, {
+    addCookieHeader: true,
+    routeData: app.match(request),
+    clientAddress,
+  });
 };
 
 export default handler;
@@ -119,20 +129,6 @@ if (isrConfig) {
   registerCache(isr.cache);
 }
 
-// Graceful shutdown -- flush ISR cache to disk before exit.
-if (isr) {
-  const shutdown = () => {
-    isr
-      ?.shutdown()
-      .catch((err: unknown) => {
-        console.error("ISR cache flush failed during shutdown:", err);
-      })
-      .finally(() => process.exit(0));
-  };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
-}
-
 const port = Number(process.env.PORT || configPort || 4321);
 const host =
   process.env.HOST ??
@@ -142,7 +138,7 @@ const host =
       : "localhost"
     : configHost);
 
-Bun.serve({
+const server = Bun.serve({
   port,
   hostname: host,
   ...serverOptions,
@@ -179,7 +175,7 @@ Bun.serve({
     }
 
     // Extract client address from Bun's server API.
-    const socketAddress = server.requestIP(request);
+    const socketAddress = server.requestIP?.(request);
     const clientAddress = socketAddress?.address;
 
     // Server island requests bypass ISR (encrypted query params are unique per request).
@@ -193,8 +189,14 @@ Bun.serve({
       return response;
     }
 
-    // ISR disabled or non-GET -- passthrough to SSR.
-    if (!isr || request.method !== "GET") {
+    const isImageEndpoint = pathname === imageEndpointPath;
+    // A pathname alone cannot identify a query-dependent page. Bypass
+    // both the persistent cache and in-flight request coalescing.
+    if (
+      !isr ||
+      request.method !== "GET" ||
+      (url.search !== "" && !isImageEndpoint)
+    ) {
       const routeData = app.match(request);
       const response = await app.render(request, {
         addCookieHeader: true,
@@ -205,11 +207,42 @@ Bun.serve({
       return response;
     }
 
-    const cacheKey = pathname.startsWith(imageEndpointPath)
+    const cacheKey = isImageEndpoint
       ? buildImageCacheKey(pathname, url.searchParams)
       : pathname;
-    return isr(request, cacheKey);
+    return isr(request, cacheKey, clientAddress);
   },
 });
+
+// A second signal must not start another flush or exit during the first one.
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+
+  // Long-lived streams must not block a deploy indefinitely.
+  const deadline = setTimeout(() => {
+    console.error("Server shutdown exceeded 30 seconds");
+    process.exit(1);
+  }, 30_000);
+  try {
+    await server.stop();
+    // Early Bun releases stop listening synchronously and return void.
+    // The same shutdown deadline bounds the wait on those runtimes.
+    while (server.pendingRequests > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await isr?.shutdown();
+  } catch (error) {
+    console.error("Server shutdown failed", error);
+    process.exit(1);
+  } finally {
+    clearTimeout(deadline);
+  }
+  process.exit(0);
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 
 logger.info(`Server listening on http://${host}:${port}`);

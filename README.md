@@ -5,12 +5,12 @@ An Astro adapter that runs your SSR site on Bun using `Bun.serve`.
 ## Installation
 
 ```bash
-bun add @wyattjoh/astro-bun-adapter astro@^6.0.0
+bun add @wyattjoh/astro-bun-adapter astro@^7.1.3
 ```
 
-**Requirements:** Astro 6, Bun `>=1.0.0`, and Node `>=22.12.0` (needed for the build-time integration, which runs under Node).
+This release targets Astro `^7.1.3`. Use Bun `>=1.0.0` to run the built server. The build integration requires Node.js `>=22.12.0` and your chosen Astro version may require a newer Node.js release.
 
-> **v2.0.0 Breaking Change:** This version requires Astro 6. If you are using Astro 5, use v1.x of this adapter.
+CI tests Astro 7.1.3 and the latest compatible Astro 7 release on Bun 1.3.13 and the latest stable Bun. These test versions do not change the package requirements. Older Bun versions without `server.requestIP()` can render pages, but cannot provide `Astro.clientAddress`.
 
 > **Note:** The `@wyattjoh/astro-bun-adapter/server.js` subpath is exported only so Astro can resolve it as the adapter's `serverEntrypoint`. It is not a public API -- importing it directly starts `Bun.serve` as a side effect and should be avoided.
 
@@ -27,19 +27,22 @@ export default defineConfig({
 });
 ```
 
-Build and run:
+Build the site and start the generated server with Bun. Deploy the client and server output together, including the hidden `server/.astro-bun-adapter` directory.
 
 ```bash
 bun run build
 bun run ./dist/server/entry.mjs
 ```
 
+On `SIGTERM` or `SIGINT`, the server stops accepting connections, waits for active requests to finish, then flushes the ISR cache if enabled. A failed shutdown or a timeout after 30 seconds exits with status 1.
+
 ## Features
 
 - **All output modes** — `static`, `server`, and `hybrid` are all supported.
 - **Optimized static serving** — Pre-rendered pages and static assets are served directly from a build-time manifest with ETag/304 support. Vite-hashed assets (`/_astro/*`) get immutable 1-year cache headers; other static assets default to 24-hour must-revalidate (configurable via [`staticCacheControl`](#static-cache-control)). Pre-rendered HTML pages are accessible via clean URLs (e.g. `/about` serves `/about/index.html`). Static responses include an `x-astro-cache: STATIC` header.
+- **Server islands** — Island requests bypass ISR. The adapter respects `base` and, on Astro 7.5 and later, [`serverIslands.routePrefix`](https://docs.astro.build/en/reference/configuration-reference/#serverislandsrouteprefix). Earlier versions keep the default `/_server-islands/` prefix.
 - **Route-level headers** — When Astro's `staticHeaders` adapter feature is enabled, per-route headers (e.g. `Content-Security-Policy`) are included in static responses.
-- **ISR (Incremental Static Regeneration)** — Optional two-tier cache for SSR responses. See [ISR](#isr-incremental-static-regeneration-1) below.
+- **ISR (Incremental Static Regeneration)** — Optional two-tier cache for SSR responses. See [ISR](#isr-incremental-static-regeneration) below.
 
 ## Server limits
 
@@ -70,6 +73,8 @@ Hashed assets under `/_astro/` always use `public, max-age=31536000, immutable` 
 
 ## ISR (Incremental Static Regeneration)
 
+Only enable shared caching for public content. Responses with `Vary` (including `*`), `Set-Cookie`, or a `private`, `no-store`, or `no-cache` directive are excluded, including at the image endpoint. ISR uses a single key per page and does not store separate header variants. Avoid marking personalized pages as public even if some responses set cookies.
+
 Enable ISR to cache SSR responses using an in-memory LRU backed by persistent disk storage. Cached responses are served according to `Cache-Control` semantics (`s-maxage` and `stale-while-revalidate`).
 
 ```js
@@ -82,6 +87,8 @@ export default defineConfig({
   adapter: bun({ isr: true }),
 });
 ```
+
+ISR checks cache eligibility before cloning the response. Event streams (`text/event-stream`) bypass buffering even with a positive `s-maxage`. If a response exceeds `maxByteSize`, ISR stops buffering its copy and the original response continues to the client.
 
 To customize ISR options:
 
@@ -96,11 +103,14 @@ adapter: bun({
 ```
 
 - Responses must include `Cache-Control: s-maxage=N` to be cached. Stale entries within the `stale-while-revalidate` window are served immediately while revalidating in the background.
-- Concurrent requests for the same path are deduplicated — only one SSR render runs at a time.
+- Page requests with a non-empty query string bypass ISR. For example, `/products?page=2` renders independently of `/products` and `/products?page=1`. The image endpoint retains its normalized query keys.
+- Concurrent requests for the same cache key share one SSR render.
 - Image endpoint responses are automatically ISR-cacheable (the adapter adds `s-maxage` to Astro's image `Cache-Control`).
 - The cache survives restarts: evicted entries stay on disk and reload on demand. Each build gets its own cache namespace, and old caches are cleaned up automatically.
 - ISR responses include an `x-astro-cache` header: `HIT`, `STALE`, `MISS`, or `BYPASS`.
-- **Known limitation:** `Astro.clientAddress` is not available during ISR cache miss renders. It works for non-ISR requests and server island bypass requests.
+- `Astro.clientAddress` is available on cache misses and during background revalidation when Bun supplies a peer address. Cache hits reuse the response across clients. Keep client-specific content out of shared cache entries.
+
+If a background render fails, ISR keeps serving the previous entry within its stale window. A later request can retry the refresh. Enable the ISR debug namespace to inspect refresh errors.
 
 ### On-Demand Cache Expiration (Experimental)
 
@@ -117,6 +127,8 @@ await unstable_expirePath("/blog/my-post");
 // Expire all cached paths:
 await unstable_expireAll();
 ```
+
+Expiration also covers renders and background refreshes already in progress. Existing requests can finish with the earlier response. Subsequent requests can render immediately, and the old render cannot overwrite the new entry. `unstable_expireAll()` preserves image entries and pending image renders.
 
 Both functions are no-ops when ISR is not enabled, so they're safe to call unconditionally.
 
