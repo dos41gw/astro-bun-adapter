@@ -1,33 +1,27 @@
 {
-  "name": "@wyattjoh/astro-bun-adapter",
-  "version": "2.1.2",
+  "name": "@dos41gw/astro-bun-adapter",
+  "version": "2.1.2-integration.1",
   "description": "Astro adapter for Bun with optimized static file serving and ISR support",
   "type": "module",
-  "types": "./dist/index.d.ts",
-  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "main": "./src/index.ts",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wyattjoh/astro-bun-adapter.git"
+    "url": "https://github.com/dos41gw/astro-bun-adapter.git"
   },
-  "homepage": "https://github.com/wyattjoh/astro-bun-adapter#readme",
+  "homepage": "https://github.com/dos41gw/astro-bun-adapter/tree/integration/pr-20-29#readme",
   "bugs": {
-    "url": "https://github.com/wyattjoh/astro-bun-adapter/issues"
-  },
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/",
-    "tag": "latest",
-    "provenance": true
+    "url": "https://github.com/dos41gw/astro-bun-adapter/issues"
   },
   "exports": {
-    ".": "./dist/index.js",
-    "./server.js": "./dist/server.js",
-    "./cache": "./dist/cache.js",
+    ".": "./src/index.ts",
+    "./server.js": "./src/server.ts",
+    "./cache": "./src/cache.ts",
     "./package.json": "./package.json"
   },
   "files": [
-    "dist",
-    "!dist/**/*.test.*",
+    "src",
+    "!src/**/*.test.*",
     "LICENSE",
     "README.md"
   ],
@@ -40,8 +34,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "prepare": "husky",
-    "prepack": "bun run build"
+    "prepare": "husky"
   },
   "keywords": [
     "astro-adapter",
@@ -69,5 +62,6 @@
   "engines": {
     "bun": ">=1.0.0",
     "node": ">=22.12.0"
-  }
+  },
+  "private": true
 }

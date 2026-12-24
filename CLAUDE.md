@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Astro adapter for Bun (`@wyattjoh/astro-bun-adapter`). Enables Astro SSR sites to run on `Bun.serve` with optimized static file serving via a pre-computed manifest and ISR (Incremental Static Regeneration) support.
+Astro adapter for Bun (`@dos41gw/astro-bun-adapter`). Enables Astro SSR sites to run on `Bun.serve` with optimized static file serving via a pre-computed manifest and ISR (Incremental Static Regeneration) support.
 
 ## Commands
 
@@ -25,9 +25,9 @@ CI checks the declared minimum Astro 7 version and the current compatible releas
 Source files in `src/`:
 
 - **`index.ts`** — The Astro integration entry point. Exports `bun()` which hooks into Astro's build lifecycle: configures build settings at `astro:config:setup` (including a Vite virtual module plugin for config injection and `entrypointResolution: "auto"`), registers the adapter with `staticHeaders` and `middlewareMode` adapter features at `astro:config:done`, generates the static manifest and build ID at `astro:build:done`.
-- **`vite-plugin-config.ts`** — Vite virtual module plugin factory. Exposes adapter config (ISR options, static cache control, etc.) to the server entrypoint at runtime via a virtual import (`virtual:@wyattjoh/astro-bun-adapter/config`), avoiding the need to serialize args into the entry file.
-- **`virtual.d.ts`** — TypeScript declarations for the `virtual:@wyattjoh/astro-bun-adapter/config` virtual module.
-- **`server.ts`** — The runtime server entrypoint. Imports adapter config from the virtual module (`virtual:@wyattjoh/astro-bun-adapter/config`) and creates the Astro app via `createApp()` from `astro/app/entrypoint`. Boots `Bun.serve` at the top level (no `start()` function). Looks up requests against the static manifest for direct file serving with ETag/304 support and `x-astro-cache: STATIC` headers, falls back to SSR. Answers requests whose URL cannot be parsed or decoded with a plain 400. Wires `clientAddress` from `Bun.serve`'s `requestIP()`. Bypasses ISR for server island requests. Integrates ISR when enabled. Normalizes image endpoint query params into deterministic cache keys. Registers one shutdown handler for `SIGTERM` and `SIGINT`. It drains the server before flushing ISR and bounds shutdown to 30 seconds.
+- **`vite-plugin-config.ts`** — Vite virtual module plugin factory. Exposes adapter config (ISR options, static cache control, etc.) to the server entrypoint at runtime via a virtual import (`virtual:@dos41gw/astro-bun-adapter/config`), avoiding the need to serialize args into the entry file.
+- **`virtual.d.ts`** — TypeScript declarations for the `virtual:@dos41gw/astro-bun-adapter/config` virtual module.
+- **`server.ts`** — The runtime server entrypoint. Imports adapter config from the virtual module (`virtual:@dos41gw/astro-bun-adapter/config`) and creates the Astro app via `createApp()` from `astro/app/entrypoint`. Boots `Bun.serve` at the top level (no `start()` function). Looks up requests against the static manifest for direct file serving with ETag/304 support and `x-astro-cache: STATIC` headers, falls back to SSR. Answers requests whose URL cannot be parsed or decoded with a plain 400. Wires `clientAddress` from `Bun.serve`'s `requestIP()`. Bypasses ISR for server island requests. Integrates ISR when enabled. Normalizes image endpoint query params into deterministic cache keys. Registers one shutdown handler for `SIGTERM` and `SIGINT`. It drains the server before flushing ISR and bounds shutdown to 30 seconds.
 - **`isr/handler.ts`** — ISR request handler. Wraps SSR origin with cache lookup/store logic. Respects `s-maxage` and `stale-while-revalidate` from `Cache-Control` headers. Deduplicates concurrent requests for the same path. Overrides Astro's image endpoint `Cache-Control` to add `s-maxage` so image responses are ISR-cacheable. Tags responses with `x-astro-cache` header (`HIT`/`STALE`/`MISS`/`BYPASS`).
 - **`isr/cache.ts`** — `PersistentLRUCache`: two-tier byte-limited LRU cache. L1 is an in-memory doubly-linked list; L2 is per-entry CBOR files on disk (`{cacheDir}/{buildId}/entries/{hash}.cbor`). Evicted entries remain on disk and reload on demand. Debounced index writes, concurrent disk-read deduplication, optional memory pre-fill on startup, and automatic vacuuming of old build cache directories.
 - **`manifest.ts`** — Build-time utility. Walks `dist/client/`, hashes files (SHA-256, truncated), and writes `dist/server/.astro-bun-adapter/static-manifest.json`. Generates clean URL route aliases for pre-rendered HTML pages (e.g. `/about` → `/about/index.html`). Merges `staticHeaders` route-level headers into manifest entries. Uses `node:fs/promises` and `node:crypto` because Astro build hooks run under Node, not Bun.
@@ -39,7 +39,7 @@ Source files in `src/`:
 - Build hooks run under **Node**, so `manifest.ts` must use `node:` APIs, not Bun APIs.
 - Only `server.idleTimeout` and `server.maxRequestBodySize` pass through to `Bun.serve`. Validate them before serializing the virtual config. Preserve zero and leave omitted limits to Bun.
 - The runtime server uses the **Web-standard `App`** (not `NodeApp`) since Bun natively supports the Fetch API.
-- Adapter config is injected into the server entrypoint via a Vite virtual module (`virtual:@wyattjoh/astro-bun-adapter/config`) instead of the deprecated `args` mechanism. The config is JSON-serialized into `export const` statements at build time. At runtime, `app.manifest` provides `buildClientDir`, `buildServerDir`, and `base`.
+- Adapter config is injected into the server entrypoint via a Vite virtual module (`virtual:@dos41gw/astro-bun-adapter/config`) instead of the deprecated `args` mechanism. The config is JSON-serialized into `export const` statements at build time. At runtime, `app.manifest` provides `buildClientDir`, `buildServerDir`, and `base`.
 - ISR checks policy before cloning, excludes event streams and limits the cache copy to `maxByteSize`.
 - `/_astro/*` paths get immutable 1-year cache headers; everything else defaults to 24-hour must-revalidate (configurable via the `staticCacheControl` adapter option). Route-level `staticHeaders` take precedence over `staticCacheControl`.
 - ISR caching uses `s-maxage` / `stale-while-revalidate` from response `Cache-Control` headers, with background revalidation and request coalescing.
@@ -51,7 +51,7 @@ Source files in `src/`:
 - Image endpoint responses get an `s-maxage` override because Astro hardcodes `max-age` without `s-maxage`, which would otherwise bypass ISR.
 - The production image endpoint entrypoint is pinned to `astro/assets/endpoint/node` (instead of Astro 6's default `astro/assets/endpoint/generic`) because Bun implements the `node:fs/promises` APIs the `node` endpoint uses, and the `generic` endpoint cannot read locally bundled images. Keep this override unless Astro ships a Bun-aware endpoint.
 - Server-island and image endpoint URLs are emitted by Astro with `base` prepended (e.g. `base: "/docs"` yields `/docs/_server-islands/...` and `/docs/_image?...`). The server entrypoint must compute base-prefixed match paths using `computeServerIslandsPrefix()` and `computeImageEndpointPath()` in `src/server.ts`, because `manifest.base` is not guaranteed to end with `/` (it depends on `trailingSlash` config). For islands, read `manifest.serverIslandRoutePrefix` when present (Astro 7.5+) and default to `/_server-islands/` on older versions.
-- The `./server.js` package export is **internal**. It exists only so Astro can resolve it as the adapter's `serverEntrypoint` via the `@wyattjoh/astro-bun-adapter/server.js` specifier. Importing it directly starts `Bun.serve` as an import-time side effect and is not a supported API.
+- The `./server.js` package export is **internal**. It exists only so Astro can resolve it as the adapter's `serverEntrypoint` via the `@dos41gw/astro-bun-adapter/server.js` specifier. Importing it directly starts `Bun.serve` as an import-time side effect and is not a supported API.
 - Pre-rendered HTML pages get route aliases in the static manifest (e.g. `/about` → `/about/index.html`) so they're served as static files without SSR fallthrough.
 - Expiration detaches in-flight misses and suppresses writes from pending background refreshes. Global page expiration skips image keys.
 - `staticHeaders` merges per-route headers (e.g. CSP) into manifest entries at build time.
@@ -82,7 +82,7 @@ Choose the commit type carefully. Only `feat` and `fix` (plus breaking changes) 
 
 - **`cache-control-parser`** — Parses `Cache-Control` headers for ISR
 - **`cbor2`** — CBOR serialization for ISR disk persistence
-- **`debug`** — Structured debug logging (namespace: `@wyattjoh/astro-bun-adapter:*`)
+- **`debug`** — Structured debug logging (namespace: `@dos41gw/astro-bun-adapter:*`)
 - **`mrmime`** — MIME type lookup for static file serving
 
 ## Build Output

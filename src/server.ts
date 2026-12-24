@@ -8,7 +8,7 @@ import {
   imageEndpointRoute,
   isr as isrConfig,
   server as serverOptions,
-} from "virtual:@wyattjoh/astro-bun-adapter/config";
+} from "virtual:@dos41gw/astro-bun-adapter/config";
 import { createApp } from "astro/app/entrypoint";
 import { setGetEnv } from "astro/env/setup";
 import { registerCache } from "./cache.ts";

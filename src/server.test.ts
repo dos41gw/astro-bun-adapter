@@ -79,7 +79,7 @@ const mockApp = {
   }),
 };
 
-mock.module("virtual:@wyattjoh/astro-bun-adapter/config", () => ({
+mock.module("virtual:@dos41gw/astro-bun-adapter/config", () => ({
   adapterDir: ".astro-bun-adapter",
   host: "localhost",
   port: 4321,

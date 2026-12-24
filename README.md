@@ -1,25 +1,29 @@
-# @wyattjoh/astro-bun-adapter
+# @dos41gw/astro-bun-adapter
 
 An Astro adapter that runs your SSR site on Bun using `Bun.serve`.
 
+This integration branch combines upstream PRs [#20 through #29](https://github.com/wyattjoh/astro-bun-adapter/pulls?q=is%3Apr+author%3Ados41gw) on top of 2.1.2. It uses a separate package name so the published adapter can coexist in other workspaces.
+
 ## Installation
 
+This branch exports TypeScript sources directly. Run Astro with Bun, for example `bunx --bun astro build`. Pin a commit in place of the branch name for reproducible installs.
+
 ```bash
-bun add @wyattjoh/astro-bun-adapter astro@^7.1.3
+bun add @dos41gw/astro-bun-adapter@github:dos41gw/astro-bun-adapter#integration/pr-20-29 astro@^7.1.3
 ```
 
 This release targets Astro `^7.1.3`. Use Bun `>=1.0.0` to run the built server. The build integration requires Node.js `>=22.12.0` and your chosen Astro version may require a newer Node.js release.
 
 CI tests Astro 7.1.3 and the latest compatible Astro 7 release on Bun 1.3.13 and the latest stable Bun. These test versions do not change the package requirements. Older Bun versions without `server.requestIP()` can render pages, but cannot provide `Astro.clientAddress`.
 
-> **Note:** The `@wyattjoh/astro-bun-adapter/server.js` subpath is exported only so Astro can resolve it as the adapter's `serverEntrypoint`. It is not a public API -- importing it directly starts `Bun.serve` as a side effect and should be avoided.
+> **Note:** The `@dos41gw/astro-bun-adapter/server.js` subpath is exported only so Astro can resolve it as the adapter's `serverEntrypoint`. It is not a public API -- importing it directly starts `Bun.serve` as a side effect and should be avoided.
 
 ## Usage
 
 ```js
 // astro.config.mjs
 import { defineConfig } from "astro/config";
-import bun from "@wyattjoh/astro-bun-adapter";
+import bun from "@dos41gw/astro-bun-adapter";
 
 export default defineConfig({
   output: "server",
@@ -30,7 +34,7 @@ export default defineConfig({
 Build the site and start the generated server with Bun. Deploy the client and server output together, including the hidden `server/.astro-bun-adapter` directory.
 
 ```bash
-bun run build
+bunx --bun astro build
 bun run ./dist/server/entry.mjs
 ```
 
@@ -80,7 +84,7 @@ Enable ISR to cache SSR responses using an in-memory LRU backed by persistent di
 ```js
 // astro.config.mjs
 import { defineConfig } from "astro/config";
-import bun from "@wyattjoh/astro-bun-adapter";
+import bun from "@dos41gw/astro-bun-adapter";
 
 export default defineConfig({
   output: "server",
@@ -119,7 +123,7 @@ If a background render fails, ISR keeps serving the previous entry within its st
 You can expire individual ISR cache entries on demand using `unstable_expirePath`. The entry is deleted from the cache and will be lazily re-rendered on the next request.
 
 ```ts
-import { unstable_expirePath, unstable_expireAll } from "@wyattjoh/astro-bun-adapter/cache";
+import { unstable_expirePath, unstable_expireAll } from "@dos41gw/astro-bun-adapter/cache";
 
 // Expire a single path:
 await unstable_expirePath("/blog/my-post");
@@ -136,10 +140,10 @@ Both functions are no-ops when ISR is not enabled, so they're safe to call uncon
 
 - `PORT` — Override the server port (default: from Astro config or `4321`)
 - `HOST` — Override the server hostname
-- `DEBUG` — Enable debug logging via the [`debug`](https://www.npmjs.com/package/debug) package. Use `DEBUG=@wyattjoh/astro-bun-adapter:*` for all adapter logs, or target specific subsystems:
-  - `@wyattjoh/astro-bun-adapter:isr` — ISR cache hits, misses, revalidations, and bypasses
-  - `@wyattjoh/astro-bun-adapter:cache` — LRU cache internals (evictions, disk persistence, restore)
-  - `@wyattjoh/astro-bun-adapter:expire` — On-demand cache expiration via `unstable_expirePath` / `unstable_expireAll`
+- `DEBUG` — Enable debug logging via the [`debug`](https://www.npmjs.com/package/debug) package. Use `DEBUG=@dos41gw/astro-bun-adapter:*` for all adapter logs, or target specific subsystems:
+  - `@dos41gw/astro-bun-adapter:isr` — ISR cache hits, misses, revalidations, and bypasses
+  - `@dos41gw/astro-bun-adapter:cache` — LRU cache internals (evictions, disk persistence, restore)
+  - `@dos41gw/astro-bun-adapter:expire` — On-demand cache expiration via `unstable_expirePath` / `unstable_expireAll`
 
 ## Acknowledgements
 

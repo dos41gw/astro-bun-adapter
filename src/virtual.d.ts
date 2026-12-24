@@ -1,4 +1,4 @@
-declare module "virtual:@wyattjoh/astro-bun-adapter/config" {
+declare module "virtual:@dos41gw/astro-bun-adapter/config" {
   import type { AdapterOptions, ISROptions } from "./types.ts";
 
   export const host: string | boolean;

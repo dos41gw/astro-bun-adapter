@@ -1,6 +1,6 @@
 import type { AdapterOptions } from "./types.ts";
 
-const VIRTUAL_MODULE_ID = "virtual:@wyattjoh/astro-bun-adapter/config";
+const VIRTUAL_MODULE_ID = "virtual:@dos41gw/astro-bun-adapter/config";
 const RESOLVED_VIRTUAL_MODULE_ID = `\0${VIRTUAL_MODULE_ID}`;
 
 const SERVER_ENVIRONMENTS = ["ssr", "prerender", "astro"];
@@ -13,12 +13,12 @@ export function createConfigPlugin(): {
   let config: AdapterOptions | undefined;
 
   const plugin = {
-    name: "virtual:@wyattjoh/astro-bun-adapter/config",
+    name: "virtual:@dos41gw/astro-bun-adapter/config",
     configEnvironment(environmentName: string) {
       if (SERVER_ENVIRONMENTS.includes(environmentName)) {
         return {
           resolve: {
-            noExternal: ["@wyattjoh/astro-bun-adapter"],
+            noExternal: ["@dos41gw/astro-bun-adapter"],
           },
         };
       }
@@ -42,7 +42,7 @@ export function createConfigPlugin(): {
       handler() {
         if (!config) {
           throw new Error(
-            "@wyattjoh/astro-bun-adapter: config not initialized (load() called before astro:config:done)"
+            "@dos41gw/astro-bun-adapter: config not initialized (load() called before astro:config:done)"
           );
         }
         return Object.entries(config)

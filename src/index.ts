@@ -17,8 +17,8 @@ export type { AdapterOptions } from "./types.ts";
 /** Build the Astro adapter descriptor with supported features. */
 function getAdapter(): AstroAdapter {
   return {
-    name: "@wyattjoh/astro-bun-adapter",
-    serverEntrypoint: "@wyattjoh/astro-bun-adapter/server.js",
+    name: "@dos41gw/astro-bun-adapter",
+    serverEntrypoint: "@dos41gw/astro-bun-adapter/server.js",
     entrypointResolution: "auto",
     adapterFeatures: {
       buildOutput: "server",
@@ -132,7 +132,7 @@ export default function bun(
   const { plugin: configPlugin, setConfig } = createConfigPlugin();
 
   return {
-    name: "@wyattjoh/astro-bun-adapter",
+    name: "@dos41gw/astro-bun-adapter",
     hooks: {
       "astro:config:setup": (options) => {
         command = options.command;
